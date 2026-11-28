@@ -297,3 +297,41 @@ describe("payment reminders", () => {
     expect(sent.filter((s) => s.chatId === 1000 && s.text?.includes("Just stopped"))).toHaveLength(1);
   });
 });
+
+describe("notifications for people in two companies", () => {
+  it("a worker of two companies gets each company's reminder once, with the company name", async () => {
+    const c1 = await makeCompany("Shop One");
+    const c2 = await makeCompany("Shop Two");
+    const o1 = await makeOwner(c1.id);
+    const o2 = await makeOwner(c2.id);
+    const b1 = await createBranch(o1, { name: "One branch", ...OFFICE });
+    const b2 = await createBranch(o2, { name: "Two branch", ...OFFICE });
+    const u = await makeUser("Two jobs worker");
+    await db().membership.createMany({ data: [{ userId: u.id, companyId: c1.id, role: "WORKER" }, { userId: u.id, companyId: c2.id, role: "WORKER" }] });
+    await db().branchMember.createMany({ data: [{ userId: u.id, branchId: b1.id }, { userId: u.id, branchId: b2.id }] });
+
+    // Monday 2 March 2026, 09:25 Tashkent, nobody checked in; run twice.
+    const at = localToUtc("2026-03-02", 565, "Asia/Tashkent");
+    await runScheduler(at);
+    await runScheduler(at);
+    const mine = sent.filter((s) => s.chatId === Number(u.telegramId));
+    expect(mine).toHaveLength(2);
+    expect(mine.some((s) => s.text?.includes("Shop One"))).toBe(true);
+    expect(mine.some((s) => s.text?.includes("Shop Two"))).toBe(true);
+    // The owners' morning summaries stay inside their own company.
+    const toO1 = sent.filter((s) => s.chatId === Number(o1.telegramId)).map((s) => s.text ?? "");
+    expect(toO1.some((x) => x.includes("One branch"))).toBe(true);
+    expect(toO1.some((x) => x.includes("Two branch"))).toBe(false);
+  });
+
+  it("an owner of two companies gets the payroll message for each company", async () => {
+    const c1 = await makeCompany("Payroll One");
+    const c2 = await makeCompany("Payroll Two");
+    const boss = await makeOwner(c1.id);
+    await db().membership.create({ data: { userId: boss.userId, companyId: c2.id, role: "OWNER" } });
+    // 1 April 2026, 10:00 Tashkent: the March payroll is ready.
+    await runScheduler(localToUtc("2026-04-01", 600, "Asia/Tashkent"));
+    const mine = sent.filter((s) => s.chatId === Number(boss.telegramId) && s.text?.includes("2026-03"));
+    expect(mine.map((s) => (s.text!.includes("Payroll One") ? 1 : s.text!.includes("Payroll Two") ? 2 : 0)).sort()).toEqual([1, 2]);
+  });
+});

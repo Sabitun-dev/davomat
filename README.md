@@ -273,7 +273,7 @@ attempts per 5 minutes (10). Per branch: radius, grace and grace mode, break all
 
 ```
 npm install          # also prepares the database client
-npm test             # 145 tests; they use an in-memory Postgres (PGlite), no setup needed
+npm test             # 147 tests; they use an in-memory Postgres (PGlite), no setup needed
 npm run typecheck
 npm run build        # builds the Mini App into public/app/
 npm run screenshots  # design review: every screen, light/dark, 360/414 px -> screenshots/

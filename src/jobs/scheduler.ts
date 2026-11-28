@@ -16,7 +16,7 @@ import { addDays, localToUtc, minuteToHHMM, shiftMonth, toLocal } from "../share
 import { recalcUserDays } from "../pay/recalc.ts";
 import { loadScheduleRows, pickDay } from "../schedule/resolve.ts";
 import { displayName } from "../users/service.ts";
-import { remindWorker, sendOnce } from "./notify.ts";
+import { inSeveralCompanies, remindWorker, sendOnce, withCompany } from "./notify.ts";
 import type { Branch, User } from "../generated/prisma/client.ts";
 
 export interface RunSummary {
@@ -50,6 +50,7 @@ async function processBranch(branch: Branch, now: Date, summary: RunSummary) {
   const members = await db().branchMember.findMany({ where: { branchId: branch.id, active: true }, include: { user: true } });
   if (!members.length) return;
   const userIds = members.map((m) => m.userId);
+  const several = await inSeveralCompanies(userIds);
   const [rows, events] = await Promise.all([
     loadScheduleRows(db(), branch.id, [today, yesterday], userIds),
     db().attendanceEvent.findMany({
@@ -99,7 +100,7 @@ async function processBranch(branch: Branch, now: Date, summary: RunSummary) {
 
           if (!m.user.botBlocked) {
             if (settings.remindCheckInAfterMin > 0 && !checkIn && local.minute >= day.startMin + settings.remindCheckInAfterMin && local.minute < day.endMin) {
-              if (await remindWorker(m.user, "remind.check_in", date)) summary.reminders++;
+              if (await remindWorker(m.user, "remind.check_in", date, company, several.has(m.userId))) summary.reminders++;
             }
             if (
               settings.remindCheckOutAfterMin > 0 &&
@@ -107,7 +108,7 @@ async function processBranch(branch: Branch, now: Date, summary: RunSummary) {
               local.minute >= day.endMin + settings.remindCheckOutAfterMin &&
               local.minute < day.endMin + settings.autoCloseAfterMin
             ) {
-              if (await remindWorker(m.user, "remind.check_out", date)) summary.reminders++;
+              if (await remindWorker(m.user, "remind.check_out", date, company, several.has(m.userId))) summary.reminders++;
             }
           }
         }
@@ -122,18 +123,24 @@ async function processBranch(branch: Branch, now: Date, summary: RunSummary) {
   }
 
   const staff = await staffFor(branch);
+  const staffSeveral = await inSeveralCompanies(staff.map((u) => u.id));
   const html = { parse_mode: "HTML" as const };
 
   // Morning summary, once, a little after the latest start of the day.
   if (settings.morningSummary && latestStart >= 0 && local.minute >= latestStart + Math.max(15, settings.remindCheckInAfterMin)) {
     for (const u of staff) {
       const none = t(u.language, "summary.morning_none");
-      const text = t(u.language, "summary.morning", {
-        branch: escapeHtml(branch.name),
-        date: today,
-        late: lateNames.length ? escapeHtml(lateNames.join(", ")) : none,
-        absent: absentNames.length ? escapeHtml(absentNames.join(", ")) : none,
-      });
+      const text = withCompany(
+        t(u.language, "summary.morning", {
+          branch: escapeHtml(branch.name),
+          date: today,
+          late: lateNames.length ? escapeHtml(lateNames.join(", ")) : none,
+          absent: absentNames.length ? escapeHtml(absentNames.join(", ")) : none,
+        }),
+        company.name,
+        staffSeveral.has(u.id),
+        true,
+      );
       if (await sendOnce(`morning:${branch.id}`, u.telegramId, today, () => sendText(u.telegramId, text, html))) summary.summaries++;
     }
   }
@@ -143,7 +150,7 @@ async function processBranch(branch: Branch, now: Date, summary: RunSummary) {
     const count = await db().dailyResult.count({ where: { branchId: branch.id, date: today, needsReview: true, reviewedAt: null } });
     if (count > 0) {
       for (const u of staff) {
-        const text = `${escapeHtml(branch.name)}\n${t(u.language, "summary.flags", { date: today, count })}`;
+        const text = withCompany(`${branch.name}\n${t(u.language, "summary.flags", { date: today, count })}`, company.name, staffSeveral.has(u.id));
         if (await sendOnce(`flags:${branch.id}`, u.telegramId, today, () => sendText(u.telegramId, text))) summary.summaries++;
       }
     }
@@ -220,8 +227,11 @@ export async function runScheduler(now = new Date()): Promise<RunSummary> {
           where: { companyId: company.id, active: true, role: { in: ["OWNER", "ADMIN"] } },
           include: { user: true },
         });
+        const several = await inSeveralCompanies(staff.map((s) => s.userId));
         for (const m of staff.filter((s) => !s.user.botBlocked)) {
-          if (await sendOnce("payroll", m.user.telegramId, month, () => sendText(m.user.telegramId, t(m.user.language, "summary.payroll", { month })))) summary.summaries++;
+          // One message per company (an owner may run two companies).
+          const text = withCompany(t(m.user.language, "summary.payroll", { month }), company.name, several.has(m.userId));
+          if (await sendOnce("payroll", m.user.telegramId, `${company.id}:${month}`, () => sendText(m.user.telegramId, text))) summary.summaries++;
         }
       }
 

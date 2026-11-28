@@ -31,9 +31,33 @@ export async function sendOnce(
   return result === "ok";
 }
 
-export async function remindWorker(user: { telegramId: bigint; language: string }, kind: "remind.check_in" | "remind.check_out", date: string) {
-  return sendOnce(kind, user.telegramId, date, () =>
-    sendText(user.telegramId, t(user.language, kind), { reply_markup: openAppKeyboard(t(user.language, "bot.open"), webAppUrl()) }),
+/** People in several companies see which company a message is about. */
+export function withCompany(text: string, companyName: string, show: boolean, html = false): string {
+  if (!show) return text;
+  const name = html ? companyName.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") : companyName;
+  return `🏢 «${name}»\n${text}`;
+}
+
+/** User ids (of the given ones) who have an active membership in more than one company. */
+export async function inSeveralCompanies(userIds: number[]): Promise<Set<number>> {
+  if (!userIds.length) return new Set();
+  const rows = await db().membership.findMany({ where: { userId: { in: userIds }, active: true }, select: { userId: true } });
+  const count = new Map<number, number>();
+  for (const r of rows) count.set(r.userId, (count.get(r.userId) ?? 0) + 1);
+  return new Set([...count].filter(([, n]) => n > 1).map(([id]) => id));
+}
+
+/** One reminder per kind, per company, per day (a person may work for two companies). */
+export async function remindWorker(
+  user: { telegramId: bigint; language: string },
+  kind: "remind.check_in" | "remind.check_out",
+  date: string,
+  company: { id: number; name: string },
+  showCompany: boolean,
+) {
+  const text = withCompany(t(user.language, kind), company.name, showCompany);
+  return sendOnce(kind, user.telegramId, `${date}:${company.id}`, () =>
+    sendText(user.telegramId, text, { reply_markup: openAppKeyboard(t(user.language, "bot.open"), webAppUrl()) }),
   );
 }
 
